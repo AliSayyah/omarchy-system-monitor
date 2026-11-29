@@ -47,6 +47,15 @@ Item {
   property string gpuTempPath: ""
   property string gpuVramUsedPath: ""
   property string gpuVramTotalPath: ""
+  // NVIDIA proprietary driver: nothing in sysfs, so readings come from one
+  // nvidia-smi query per sample. Empty smi path = not an NVIDIA machine.
+  property string nvidiaSmiPath: ""
+  property string nvidiaBusId: ""
+  property string nvidiaRuntimeStatusPath: ""
+  // Runtime-suspended dGPU: idle by definition, and querying it would wake
+  // it, so the panel reports it asleep instead of polling.
+  property bool gpuSuspended: false
+  property int nvidiaMissedTicks: 0
   property var diskDevices: []
   property double lastSampleMs: 0
   property double lastFilesystemRefreshMs: 0
@@ -276,6 +285,10 @@ Item {
     // VRAM only moves when the panel is open and a human is looking; polling
     // it on the closed cadence buys nothing and costs two sysfs reads.
     if (panelOpen && gpuVramUsedPath !== "") gpuVramUsedFile.reload()
+    if (nvidiaSmiPath !== "") {
+      if (nvidiaRuntimeStatusPath !== "") nvidiaRuntimeStatusFile.reload()
+      else pollNvidia()
+    }
     for (var i = 0; i < sensorFileViews.count; i++) {
       var sensorFile = sensorFileViews.objectAt(i)
       if (sensorFile) sensorFile.sample()
@@ -293,6 +306,44 @@ Item {
       lastFilesystemRefreshMs = now
       filesystemProc.running = true
     }
+  }
+
+  function pollNvidia() {
+    if (nvidiaSmiPath === "") return
+    if (nvidiaProc.running) {
+      // A wedged driver can hang nvidia-smi. Rather than freezing on the
+      // last good reading, give up after a few ticks and show unavailable.
+      nvidiaMissedTicks += 1
+      if (nvidiaMissedTicks >= 3) {
+        nvidiaProc.signal(9)
+        applyNvidia(Model.parseNvidiaSmi(""))
+      }
+      return
+    }
+    nvidiaMissedTicks = 0
+    nvidiaProc.command = [nvidiaSmiPath, "-i", nvidiaBusId,
+      "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
+      "--format=csv,noheader,nounits"]
+    nvidiaProc.running = true
+  }
+
+  function applyNvidia(parsed) {
+    gpuSuspended = false
+    gpuPercent = parsed.percent
+    gpuTemperature = parsed.temperature
+    gpuVramUsed = parsed.vramUsed
+    if (parsed.vramTotal > 0 || gpuVramTotal <= 0) gpuVramTotal = parsed.vramTotal
+    if (gpuPercent >= 0) gpuHistory = appendHistory(gpuHistory, Date.now(), gpuPercent)
+  }
+
+  function markGpuSuspended() {
+    if (nvidiaProc.running) return
+    gpuSuspended = true
+    gpuPercent = 0
+    gpuTemperature = -1
+    // Runtime suspend only happens with no allocations left on the card.
+    if (gpuVramTotal > 0) gpuVramUsed = 0
+    gpuHistory = appendHistory(gpuHistory, Date.now(), 0)
   }
 
   function handleCpu(raw) {
@@ -564,6 +615,26 @@ Item {
   }
 
   FileView {
+    id: nvidiaRuntimeStatusFile
+    path: root.nvidiaRuntimeStatusPath
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      if (String(text()).trim() === "suspended") root.markGpuSuspended()
+      else root.pollNvidia()
+    }
+    onLoadFailed: root.pollNvidia()
+  }
+
+  Process {
+    id: nvidiaProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyNvidia(Model.parseNvidiaSmi(text))
+    }
+  }
+
+  FileView {
     path: "/etc/hostname"
     watchChanges: true
     printErrors: false
@@ -656,6 +727,21 @@ Item {
         root.gpuTempPath = discovered.gpuTempPath
         root.gpuVramUsedPath = discovered.gpuVramUsedPath
         root.gpuVramTotalPath = discovered.gpuVramTotalPath
+        var nvidia = discovered.nvidia
+        var nextSmi = nvidia ? nvidia.smiPath : ""
+        var nextBus = nvidia ? nvidia.busId : ""
+        if (nextSmi !== root.nvidiaSmiPath || nextBus !== root.nvidiaBusId) {
+          root.gpuSuspended = false
+          root.nvidiaMissedTicks = 0
+          root.gpuPercent = -1
+          root.gpuTemperature = -1
+          root.gpuVramUsed = -1
+          root.gpuVramTotal = -1
+          root.gpuHistory = []
+        }
+        root.nvidiaSmiPath = nextSmi
+        root.nvidiaBusId = nextBus
+        root.nvidiaRuntimeStatusPath = nvidia ? nvidia.runtimeStatusPath : ""
         root.diskDevices = discovered.devices
         root.diskSnapshot = null
         if (root.cpuTempPath !== "") temperatureFile.reload()
@@ -665,6 +751,10 @@ Item {
         // rather than on every sample.
         if (root.gpuVramTotalPath !== "") gpuVramTotalFile.reload()
         if (root.gpuVramUsedPath !== "") gpuVramUsedFile.reload()
+        if (root.nvidiaSmiPath !== "") {
+          if (root.nvidiaRuntimeStatusPath !== "") nvidiaRuntimeStatusFile.reload()
+          else root.pollNvidia()
+        }
         diskFile.reload()
 
         // Same sensors, same objects: skip the reassignment when the set has

@@ -75,6 +75,7 @@ test("discovery parser maps sensor probe output into runtime paths", () => {
     gpuTempPath: "",
     gpuVramUsedPath: "",
     gpuVramTotalPath: "",
+    nvidia: null,
     devices: ["nvme0n1", "sda"],
     platformSensors: [],
     fans: []
@@ -97,6 +98,49 @@ test("discovery parser captures gpu sensor paths alongside cpu and disks", () =>
   assert.deepEqual(parsed.devices, ["nvme0n1"])
   assert.deepEqual(parsed.platformSensors, [])
   assert.deepEqual(parsed.fans, [])
+})
+
+test("discovery parser captures an nvidia-smi record", () => {
+  const parsed = Model.parseDiscovery(
+    "gpu_nvidia\t/usr/bin/nvidia-smi\t0000:01:00.0\t/sys/class/drm/card1/device/power/runtime_status"
+  )
+  assert.deepEqual(parsed.nvidia, {
+    smiPath: "/usr/bin/nvidia-smi",
+    busId: "0000:01:00.0",
+    runtimeStatusPath: "/sys/class/drm/card1/device/power/runtime_status"
+  })
+  assert.equal(parsed.gpuBusyPath, "")
+  // No runtime-PM file: still usable, just always queried.
+  assert.equal(Model.parseDiscovery("gpu_nvidia\t/usr/bin/nvidia-smi\t0000:01:00.0\t").nvidia.runtimeStatusPath, "")
+  // A record missing the bus id is dropped rather than half-parsed.
+  assert.equal(Model.parseDiscovery("gpu_nvidia\t/usr/bin/nvidia-smi").nvidia, null)
+})
+
+test("nvidia-smi parser converts MiB to bytes and rejects unavailable fields", () => {
+  assert.deepEqual(Model.parseNvidiaSmi("45, 53, 2619, 6144\n"), {
+    percent: 45,
+    temperature: 53,
+    vramUsed: 2619 * 1048576,
+    vramTotal: 6144 * 1048576
+  })
+  assert.deepEqual(Model.parseNvidiaSmi("0, 41, 5, 6144"), {
+    percent: 0,
+    temperature: 41,
+    vramUsed: 5 * 1048576,
+    vramTotal: 6144 * 1048576
+  })
+  assert.deepEqual(Model.parseNvidiaSmi("[N/A], 50, [Not Supported], 4096"), {
+    percent: -1,
+    temperature: 50,
+    vramUsed: -1,
+    vramTotal: 4096 * 1048576
+  })
+  const unavailable = { percent: -1, temperature: -1, vramUsed: -1, vramTotal: -1 }
+  // Error output and empty output must never read as an idle card.
+  assert.deepEqual(Model.parseNvidiaSmi("No devices were found"), unavailable)
+  assert.deepEqual(Model.parseNvidiaSmi(""), unavailable)
+  assert.deepEqual(Model.parseNvidiaSmi(null), unavailable)
+  assert.equal(Model.parseNvidiaSmi("150, 60, 1, 2").percent, 100)
 })
 
 test("discovery parser captures macsmc fan records with bounds", () => {
@@ -238,7 +282,7 @@ test("manifest describes a public bar widget with configurable thresholds", () =
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"))
   assert.equal(manifest.schemaVersion, 1)
   assert.equal(manifest.id, "harshith.system-monitor")
-  assert.equal(manifest.version, "1.5.3")
+  assert.equal(manifest.version, "1.6.0")
   assert.equal(manifest.license, "MIT")
   assert.equal(manifest.homepage, "https://github.com/Harshith292002/omarchy-system-monitor")
   assert.equal(manifest.barWidget.defaultSection, "right")

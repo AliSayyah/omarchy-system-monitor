@@ -226,12 +226,14 @@ Panel {
     return Math.max(0, Math.min(100, (value - temperatureFloor) * 100 / span))
   }
 
-  // Vendors expose different subsets: amdgpu publishes utilisation, memory and
-  // temperature; i915/xe and nouveau publish temperature alone. Each tile is
-  // gated on its own sensor so a temperature-only card still gets a section
-  // instead of a row of em dashes.
+  // Vendors expose different subsets: amdgpu (sysfs) and NVIDIA (nvidia-smi)
+  // publish utilisation, memory and temperature; i915/xe and nouveau publish
+  // temperature alone. Each tile is gated on its own sensor so a
+  // temperature-only card still gets a section instead of a row of em dashes.
+  // A runtime-suspended NVIDIA card keeps its temperature tile, marked asleep,
+  // so the section does not reflow every time the dGPU powers down.
   readonly property bool hasGpuUsage: metrics.gpuPercent >= 0
-  readonly property bool hasGpuTemperature: metrics.gpuTemperature >= 0
+  readonly property bool hasGpuTemperature: metrics.gpuTemperature >= 0 || metrics.gpuSuspended
   readonly property bool hasGpuVram: metrics.gpuVramTotal > 0 && metrics.gpuVramUsed >= 0
   readonly property bool hasGpu: hasGpuUsage || hasGpuTemperature
   readonly property int gpuTileCount: (hasGpuUsage ? 1 : 0) + (hasGpuTemperature ? 1 : 0) + (hasGpuVram ? 1 : 0)
@@ -241,6 +243,7 @@ Panel {
   }
 
   function gpuTemperatureDetail() {
+    if (metrics.gpuSuspended) return "Asleep"
     if (metrics.gpuTemperature < 0) return "Unavailable"
     if (metrics.gpuTemperature >= 85) return "Warm"
     return "Normal"
@@ -441,7 +444,8 @@ Panel {
     if (hasGpu) {
       var gpu = []
       if (hasGpuUsage) gpu.push("GPU " + percent(metrics.gpuPercent))
-      if (hasGpuTemperature) gpu.push((hasGpuUsage ? "" : "GPU ") + gpuTemperatureText())
+      if (metrics.gpuSuspended) gpu.push("asleep")
+      else if (hasGpuTemperature) gpu.push((hasGpuUsage ? "" : "GPU ") + gpuTemperatureText())
       if (hasGpuVram) gpu.push("VRAM " + gpuVramDetail())
       lines.push(gpu.join(" · "))
     }

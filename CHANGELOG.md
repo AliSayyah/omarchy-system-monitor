@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.6.0 - 2026-11-29
+
+- NVIDIA proprietary driver support: GPU utilization, temperature, and VRAM
+  are read through `nvidia-smi` (one query per sample, addressed by PCI slot)
+  when it is installed. The GPU bar mode and history line work on NVIDIA too
+- A runtime-suspended NVIDIA dGPU is never woken by polling: the query is
+  skipped and the panel shows the card as asleep at 0%
+- A hung `nvidia-smi` is killed after three sample ticks and the GPU tiles
+  fall back to unavailable instead of freezing
+- An NVIDIA card readable through `nvidia-smi` outranks other adapters on
+  hybrid systems
+
 ## 1.5.3 - 2026-10-13
 
 - Fix unreadable dashboard text with a transparent bar over a light wallpaper

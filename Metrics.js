@@ -145,6 +145,7 @@ function parseDiscovery(raw) {
     gpuTempPath: "",
     gpuVramUsedPath: "",
     gpuVramTotalPath: "",
+    nvidia: null,
     devices: [],
     platformSensors: [],
     fans: []
@@ -160,6 +161,18 @@ function parseDiscovery(raw) {
     else if (key === "gpu_temp") result.gpuTempPath = value
     else if (key === "gpu_vram_used") result.gpuVramUsedPath = value
     else if (key === "gpu_vram_total") result.gpuVramTotalPath = value
+    else if (key === "gpu_nvidia" && value !== "") {
+      // "smi\tslot\truntime_status": the runtime-PM path may be empty when
+      // the kernel does not expose it.
+      var nvidia = value.split("\t")
+      if (nvidia.length >= 2 && nvidia[0] !== "" && nvidia[1] !== "") {
+        result.nvidia = {
+          smiPath: nvidia[0],
+          busId: nvidia[1],
+          runtimeStatusPath: nvidia[2] || ""
+        }
+      }
+    }
     else if (key === "disk" && value !== "") result.devices.push(value)
     else if (key === "platform_sensor" && value !== "") {
       // "path\tkind\tlabel": the label is everything past the second field,
@@ -204,6 +217,34 @@ function parseGpuPercent(raw) {
   if (text === "") return -1
   var value = Number(text)
   return isFinite(value) && value >= 0 ? clamp(value, 0, 100) : -1
+}
+
+// One line of `nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,
+// memory.used,memory.total --format=csv,noheader,nounits`, e.g.
+// "45, 53, 2619, 6144". Memory is in MiB and becomes bytes. Fields NVML cannot
+// fill ("[N/A]", "[Not Supported]") and error output become -1, never 0, so a
+// broken query cannot pass for an idle card.
+function parseNvidiaSmi(raw) {
+  var result = { percent: -1, temperature: -1, vramUsed: -1, vramTotal: -1 }
+  var line = String(raw === undefined || raw === null ? "" : raw).trim().split("\n")[0] || ""
+  var fields = line.split(",")
+  if (fields.length < 4) return result
+
+  function field(index) {
+    var text = fields[index].trim()
+    if (!/^[0-9]+(\.[0-9]+)?$/.test(text)) return -1
+    return Number(text)
+  }
+
+  var percent = field(0)
+  var temperature = field(1)
+  var used = field(2)
+  var total = field(3)
+  result.percent = percent >= 0 ? clamp(percent, 0, 100) : -1
+  result.temperature = temperature > 0 ? temperature : -1
+  result.vramUsed = used >= 0 ? used * 1048576 : -1
+  result.vramTotal = total > 0 ? total * 1048576 : -1
+  return result
 }
 
 // VRAM counters are plain byte totals; -1 marks "not published by this card".
@@ -312,6 +353,7 @@ if (typeof module !== "undefined" && module.exports) {
     parseDisk: parseDisk,
     parseDiscovery: parseDiscovery,
     parseGpuPercent: parseGpuPercent,
+    parseNvidiaSmi: parseNvidiaSmi,
     parseByteCount: parseByteCount,
     parseSensorValue: parseSensorValue,
     parseFilesystems: parseFilesystems,

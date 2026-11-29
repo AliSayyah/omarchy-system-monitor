@@ -25,9 +25,23 @@ card() { # <tree> <card> [busy] [vram_total] [temp]
   return 0
 }
 
-check() { # <name> <tree> <key> <expected-substring-or-EMPTY>
+# A stub nvidia-smi so the NVIDIA fixtures do not depend on the host. Fixtures
+# that do not opt in run with NVIDIA support disabled (set but empty).
+stub_smi="$work/bin/nvidia-smi"
+mkdir -p "$work/bin"
+printf '#!/bin/sh\necho "1, 40, 100, 6144"\n' >"$stub_smi"
+chmod +x "$stub_smi"
+
+nvidia_card() { # <tree> <card> <slot>
+  local dir="$work/$1/$2/device"
+  mkdir -p "$dir/power"
+  printf 'DRIVER=nvidia\nPCI_SLOT_NAME=%s\n' "$3" >"$dir/uevent"
+  printf 'active\n' >"$dir/power/runtime_status"
+}
+
+check() { # <name> <tree> <key> <expected-substring-or-EMPTY> [nvidia-smi]
   local out actual
-  out="$(OMARCHY_SYSMON_DRM_ROOT="$work/$2" bash "$script" | grep "^$3	" || true)"
+  out="$(OMARCHY_SYSMON_NVIDIA_SMI="${5:-}" OMARCHY_SYSMON_DRM_ROOT="$work/$2" bash "$script" | grep "^$3	" || true)"
   actual="${out#*	}"
   if [[ "$4" == "EMPTY" ]]; then
     if [[ -z "$actual" ]]; then echo "  ok   $1: $3 absent"; else
@@ -46,7 +60,7 @@ hwmon_tree() { # <tree> <hwmon-dir> <driver-name>
 }
 
 probe_hw() { # <tree>
-  OMARCHY_SYSMON_HWMON_ROOT="$work/$1" OMARCHY_SYSMON_DRM_ROOT="$work/no-cards" bash "$script"
+  OMARCHY_SYSMON_NVIDIA_SMI="" OMARCHY_SYSMON_HWMON_ROOT="$work/$1" OMARCHY_SYSMON_DRM_ROOT="$work/no-cards" bash "$script"
 }
 
 # Exact-line and key-absent checks compare in pure bash rather than piping
@@ -99,10 +113,26 @@ printf '30000\n' >"$work/temp-precedence/card0/device/hwmon/hwmon0/temp1_input"
 printf '55000\n' >"$work/temp-precedence/card0/device/hwmon/hwmon0/temp2_input"
 check "temp-precedence" temp-precedence gpu_temp "temp1_input"
 
-echo "NVIDIA proprietary (nothing readable) - reports nothing at all"
+echo "NVIDIA proprietary without nvidia-smi (nothing readable) - reports nothing at all"
 card nvidia card0 "" "" ""
+nvidia_card nvidia card0 "0000:01:00.0"
 check "nvidia" nvidia gpu_busy EMPTY
 check "nvidia" nvidia gpu_temp EMPTY
+check "nvidia" nvidia gpu_nvidia EMPTY
+
+echo "NVIDIA proprietary with nvidia-smi - reported through NVML with its PCI slot"
+check "nvidia-smi" nvidia gpu_nvidia "0000:01:00.0" "$stub_smi"
+check "nvidia-smi" nvidia gpu_nvidia "card0/device/power/runtime_status" "$stub_smi"
+check "nvidia-smi" nvidia gpu_busy EMPTY "$stub_smi"
+
+echo "AMD iGPU + NVIDIA dGPU - the NVIDIA card wins over a utilisation counter"
+card hybrid card0 "100" "536870912" "35000"
+nvidia_card hybrid card1 "0000:01:00.0"
+check "hybrid" hybrid gpu_nvidia "0000:01:00.0" "$stub_smi"
+check "hybrid" hybrid gpu_busy EMPTY "$stub_smi"
+check "hybrid" hybrid gpu_vram_total EMPTY "$stub_smi"
+check "hybrid without nvidia-smi" hybrid gpu_busy "card0"
+check "hybrid without nvidia-smi" hybrid gpu_nvidia EMPTY
 
 echo "nouveau alongside AMD - utilisation outranks a temperature-only card"
 card mixed card0 ""    ""            "60000"
